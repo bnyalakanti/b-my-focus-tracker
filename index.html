@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FocusReminder</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen p-4 font-sans">
+
+    <main class="max-w-md mx-auto space-y-6">
+        <header class="text-center py-4">
+            <h1 class="text-3xl font-black tracking-tight text-emerald-400">FocusReminder</h1>
+            <p class="text-slate-400 text-sm mt-1">Persistent 30-Min Active Tracking</p>
+            <button onclick="requestSecurePermission()" 
+        class="mt-2 text-xs bg-slate-800 text-emerald-400 px-3 py-1 rounded-full border border-emerald-500/30">
+    🔔 Enable Lockscreen Alerts
+</button>
+        </header>
+
+        <section class="bg-slate-800 p-4 rounded-2xl border border-slate-700 shadow-xl">
+            <div class="space-y-3">
+                <input type="text" id="taskInput" placeholder="What do you need to get done?" 
+                       class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-slate-100 focus:outline-none focus:border-emerald-500 transition">
+                
+                <div class="flex gap-2">
+                    <input type="date" id="dateInput" 
+                           class="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-300 focus:outline-none">
+                    <button onclick="addTask()" 
+                            class="flex-1 bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold rounded-xl py-2 transition active:scale-95">
+                        Add Task
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <section class="bg-slate-800 p-4 rounded-2xl border border-slate-700 shadow-xl">
+            <h2 class="text-lg font-bold text-slate-300 mb-3 flex justify-between items-center">
+                <span>Today's Focus</span>
+                <span id="taskCount" class="text-xs bg-slate-950 px-2.5 py-1 rounded-full text-emerald-400 font-mono">0 left</span>
+            </h2>
+            <div id="taskList" class="space-y-2 divide-y divide-slate-700/50"></div>
+        </section>
+    </main>
+
+    <script>
+        const todayStr = new Date().toISOString().split('T')[0];
+        document.getElementById('dateInput').value = todayStr;
+
+        let tasks = JSON.parse(localStorage.getItem('focus_tasks')) || [];
+        let swRegistration = null;
+
+        function initApp() {
+            // Register the Service Worker for Android Native Layouts
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.register('sw.js')
+                    .then(reg => {
+                        swRegistration = reg;
+                        console.log('Service Worker Registered Setup Perfect');
+                    });
+            }
+
+            tasks = tasks.map(task => {
+                if (!task.completed && task.date < todayStr) {
+                    task.date = todayStr;
+                }
+                return task;
+            });
+            
+            saveAndRender();
+            startNotificationLoop();
+        }
+
+        function requestSecurePermission() {
+            Notification.requestPermission().then(p => {
+                alert('Notification Permission: ' + p);
+            });
+        }
+
+        function addTask() {
+            const input = document.getElementById('taskInput');
+            const dateInput = document.getElementById('dateInput');
+            if (!input.value.trim()) return;
+
+            tasks.push({
+                id: Date.now(),
+                text: input.value.trim(),
+                date: dateInput.value,
+                completed: false
+            });
+
+            input.value = '';
+            saveAndRender();
+        }
+
+        function toggleTask(id) {
+            tasks = tasks.map(task => task.id === id ? { ...task, completed: !task.completed } : task);
+            saveAndRender();
+        }
+
+        function saveAndRender() {
+            localStorage.setItem('focus_tasks', JSON.stringify(tasks));
+            const listContainer = document.getElementById('taskList');
+            listContainer.innerHTML = '';
+            
+            const todaysTasks = tasks.filter(task => task.date === todayStr);
+            const activeCount = todaysTasks.filter(t => !t.completed).length;
+            document.getElementById('taskCount').innerText = `${activeCount} left`;
+
+            if (todaysTasks.length === 0) {
+                listContainer.innerHTML = `<p class="text-center text-slate-500 py-4 text-sm">No tasks tracked for today yet.</p>`;
+                return;
+            }
+
+            todaysTasks.forEach(task => {
+                const item = document.createElement('div');
+                item.className = `flex items-center justify-between py-3 ${task.completed ? 'opacity-40' : ''}`;
+                item.innerHTML = `
+                    <span class="text-base flex-1 pr-4 ${task.completed ? 'line-through text-slate-500' : 'text-slate-100'}">${task.text}</span>
+                    <input type="checkbox" ${task.completed ? 'checked' : ''} onchange="toggleTask(${task.id})" 
+                           class="w-6 h-6 rounded-lg border-slate-600 bg-slate-950 text-emerald-500 focus:ring-0 focus:ring-offset-0">
+                `;
+                listContainer.appendChild(item);
+            });
+        }
+
+        function startNotificationLoop() {
+            const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            
+            setInterval(() => {
+                const pending = tasks.filter(t => t.date === todayStr && !t.completed);
+                if (pending.length > 0) {
+                    
+                    // Trigger Audio Beep
+                    const osc = audioCtx.createOscillator();
+                    const gain = audioCtx.createGain();
+                    osc.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    osc.frequency.value = 880;
+                    gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+                    osc.start();
+                    osc.stop(audioCtx.currentTime + 0.3);
+
+                    // Send payload safely to Android Service Worker
+                    if (swRegistration && Notification.permission === 'granted') {
+                        swRegistration.active.postMessage({
+                            type: 'TRIGGER_NOTIFICATION',
+                            text: pending[0].text,
+                            count: pending.length
+                        });
+                    }
+                }
+            }, 30 * 60 * 1000); // 10-second test loop
+        }
+
+        window.onload = initApp;
+    </script>
+</body>
+</html>
